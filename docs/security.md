@@ -10,6 +10,10 @@ The automation generates runtime material under `.secrets/` with restrictive per
 
 Before any push, run `git status --ignored` to confirm no secret is staged and `gitleaks detect --source . --no-git` when Gitleaks is installed. CI runs the equivalent check on every change.
 
+## Scanner policy
+
+Secret scanning is blocking. The Trivy configuration scan is currently advisory: it identifies inherited sample-workload findings around default security contexts and writable container root filesystems. Enforcing `runAsNonRoot`, `allowPrivilegeEscalation: false`, dropped capabilities, and read-only roots requires validating the runtime users and writable paths in the upstream application images first. Do that image-level validation before changing this scan to a blocking gate; do not silence individual findings without a documented risk decision.
+
 ## Network posture
 
 The optional power API binds only to a discovered local Multipass gateway and explicitly refuses wildcard addresses. Its node allow-list prevents arbitrary Multipass command execution. The default Ansible SSH settings are appropriate only for short-lived local VMs; use known-host verification, a non-default firewall policy, and a secret manager for persistent or shared infrastructure.
