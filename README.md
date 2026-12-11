@@ -1,106 +1,96 @@
-# homelab
+# DevOps Homelab
 
-One command builds a three-node Kubernetes cluster on a Mac with **Terraform** and **Ansible**, deploys
-[ley-khaa](https://github.com/ruttantai/ley-khaa) with **Prometheus, Grafana and Loki**, and tears it all down
-again. Everything runs locally, at £0.
+Portfolio-grade infrastructure automation for a disposable local Kubernetes lab and an optional elastic Slurm compute lab. It demonstrates a practical delivery path: Terraform creates the compute layer, Ansible applies secure host configuration, and Kubernetes/Helm deploy workloads and observability.
 
+> This is a learning and portfolio environment, not a production platform. It is designed to be reviewed and validated locally; deployment is optional.
+
+## Objectives and use cases
+
+- Reproducibly provision a three-node k3s lab on Multipass.
+- Apply configuration management, SSH hardening, firewall policy, and unattended upgrades.
+- Deploy a sample application with PostgreSQL, Prometheus, Grafana, Loki, and Alloy.
+- Demonstrate testable elastic compute with Slurm and a token-protected power API.
+- Provide CI checks that catch IaC, Ansible, Kubernetes, shell, and Python regressions before merge.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  Dev[Developer workstation] -->|make / CI| TF[Terraform]
+  TF --> MP[Multipass VMs]
+  TF --> Inv[Generated Ansible inventory]
+  Inv --> AN[Ansible]
+  AN --> K3S[k3s control plane + workers]
+  AN --> MON[Prometheus • Grafana • Loki • Alloy]
+  K3S --> APP[Sample application + PostgreSQL]
+  AN --> HPC[Optional Slurm head + compute nodes]
+  HPC --> API[Local token-protected power API]
+  MON -. scrape .-> HPC
 ```
-make up
- ├─ Terraform   → 3 Ubuntu VMs on Multipass (cp-1, worker-1, worker-2), writes the Ansible inventory
- └─ Ansible
-     ├─ common       key-only SSH, ufw firewall, unattended upgrades      (every node)
-     ├─ k3s_server   k3s control plane, kubeconfig to ~/.kube/homelab.yaml (cp-1)
-     ├─ k3s_agent    workers join                                         (worker-1, worker-2)
-     ├─ k8s_tooling  Helm + Kubernetes Python client                      (cp-1)
-     ├─ monitoring   kube-prometheus-stack, Loki, Alloy (Helm)
-     └─ ley_khaa     Postgres, backend, frontend (kustomize), images from GHCR
+
+## Technology stack
+
+Terraform, Multipass, Ansible, k3s, Helm, Kustomize, Kubernetes, Prometheus, Grafana, Loki, Alloy, Slurm, Python, Bash, GitHub Actions, and k3d for smoke testing.
+
+## Repository structure
+
+```text
+terraform/       VM definitions, inventory hand-off, and Terraform tests
+ansible/         roles, playbooks, and version-pinned collections
+k8s/             Kustomize application and demo manifests
+monitoring/      Slurm alert rules and Grafana dashboard
+power-api/       local authenticated compute power-control API + tests
+scripts/         smoke, idempotency, and workflow helpers
+docs/            design, security, and upstream attribution
+.github/         CI and security workflows
 ```
 
-**Terraform owns what exists; Ansible owns what is on it.** The only hand-off is the generated inventory.
+## Install and validate
 
-## Use it
+Deployment is deliberately not required to evaluate this portfolio. The checks below are safe static/unit/smoke validation; the smoke test uses an ephemeral k3d cluster.
 
 ```bash
-brew install multipass ansible ansible-lint yamllint kubectl jq kubeconform k3d hashicorp/tap/terraform
-make up         # prints the ley-khaa and Grafana URLs
-make oom-demo   # a pod is OOMKilled, an alert fires, and its logs are still in Loki after it's gone
-make status
-make down       # deletes the lab's three VMs
-make test       # all of the above from scratch, plus an idempotency re-run; KEEP=1 keeps the cluster
+git clone https://github.com/Dishankaswal/devops-homelab.git
+cd devops-homelab
+cp .env.example .env                 # optional: tailor local settings
+make prereqs
+make lint
+make smoke
 ```
 
-Needs about 9 GB free RAM (three 3 GB VMs).
+For a full local lab, install the tools named by `make prereqs`, then run `make up`. This needs Multipass and roughly 9 GB RAM. `make down` destroys only lab VMs represented by Terraform state. The optional `make hpc-up`/`make hpc-down` workflow needs a further ~4.5 GiB.
 
-## HPC stack (Slurm)
+## Infrastructure and automation workflows
 
-A second, independent stack: a small **Slurm** cluster whose compute nodes power on when work is queued and off
-when idle. It is the same mechanism a cloud HPC cluster uses to add and remove nodes. It uses the same split as above:
-Terraform creates the VMs (`terraform/hpc/`, its own state), Ansible configures them (`ansible/site-hpc.yml`).
+`make infra` provisions the VMs and generates the only Terraform-to-Ansible hand-off: `ansible/inventory/hosts.yml`. `make configure` applies idempotent roles. `make lint` runs formatting, Terraform tests, YAML/Ansible/Kubernetes validation, shell tests, Prometheus checks, and Python tests. GitHub Actions runs those checks plus a k3d application health smoke test on every pull request.
 
-```
-Mac (host)
- ├─ power-api (Python stdlib)   bound to the Multipass network address only; bearer token;
- │                              start | stop | ip, only for names matching hpc-node-<number>
- └─ HPC stack
-     ├─ hpc-head    slurmctld · NFS (/shared, /opt/spack) · Spack + Lmod · Slurm exporter
-     │              ResumeProgram / SuspendProgram → curl power-api
-     ├─ hpc-node-1  slurmd · NFS client   ┐ created once by Terraform,
-     └─ hpc-node-2  slurmd · NFS client   ┘ then stopped / started by Slurm power saving
-```
+Use `.env` only for local, non-secret Terraform inputs such as `TF_VAR_cpus`. Runtime secrets are generated on demand under `.secrets/`, ignored by Git, and injected as Kubernetes Secrets or root-owned files. See [Security](docs/security.md).
 
-```bash
-make hpc-up            # VMs, power API, Slurm, munge, NFS, Spack-built GSL module
-make hpc-verify        # partitions, a 2-node srun, shared storage, --mem enforced, GSL module compiles and runs
-make elastic-demo      # nodes off → a job wakes them → COMPLETED → nodes off again
-make hpc-test          # all of the above from scratch, plus an idempotency re-run with the nodes powered off
-make hpc-monitoring    # Slurm exporter into the k3s Prometheus/Grafana (needs `make up` too)
-make hpc-down          # deletes only the three hpc-* VMs and stops the power API
-```
+## Security considerations
 
-Needs about 4.5 GiB free RAM alone, about 14 GiB with the k3s stack (for monitoring).
-Keep the Mac awake while it runs: a sleeping Mac freezes the VMs and Slurm's timers with them.
+- SSH password and root login are disabled; UFW and unattended upgrades are configured by Ansible.
+- Credentials and tokens are generated locally, excluded from source control, and never stored in Helm values.
+- The power API rejects wildcard binds, validates node names, and uses bearer-token authentication.
+- CI includes secret scanning and filesystem/IaC vulnerability scanning. Review findings before deployment.
+- Host-key checking is intentionally relaxed only because local VMs are disposable. Do not reuse that setting for persistent infrastructure.
 
-**How a job wakes a node.** Nodes idle for 120 s are suspended: Slurm runs `slurm-suspend`, which asks the power API
-to `multipass stop` them. A job that needs them makes Slurm run `slurm-resume`, which starts each VM through the API,
-waits for its address, and tells Slurm that address (`scontrol update NodeAddr=…`), because a restarted VM can lease
-a new IP. slurmd registers, and the job runs. On this Mac a 2-node job waited **70–83 s** for cold nodes (two runs), and the
-nodes were powered off again about **3 minutes** after it completed. `make hpc-configure` first pins every node on
-(`SuspendExcNodes`) so Ansible can reach them, then hands them back to power saving.
+## Troubleshooting
 
-**Runbook: a node is `down~`.**
-1. `multipass exec hpc-head -- sudo tail /var/log/slurm/power.log`: a `start FAILED` line and a curl error mean the
-   power API was not reachable (Mac asleep, process stopped).
-2. `make power-api-start`.
-3. Wait until `sinfo -N` shows the node as `down~` (Slurm marks it down after `ResumeTimeout`, 300 s; until then it
-   refuses the next step), then
-   `multipass exec hpc-head -- sudo scontrol update NodeName=<node> State=RESUME`. The node goes back to `idle~`.
-   Jobs that were waiting were requeued meanwhile and run on whichever node comes up.
-4. A node stuck in `idle#` (powering up) whose VM is already running was started outside Slurm. Slurm waits for a
-   boot that happens after its power-up request, so reboot that node.
+| Symptom | Resolution |
+| --- | --- |
+| `make prereqs` reports a missing command | Install the listed tool; use `make lint` if you only need static validation. |
+| Terraform cannot find the SSH public key | Run `make keys` or set `TF_VAR_ssh_public_key_path` in `.env`. |
+| Ansible cannot connect after a rebuild | Run `make down` then `make up`; inventory is generated, never edited by hand. |
+| k3d smoke test port is busy | Set `SMOKE_PORT` to an unused local port before `make smoke`. |
+| Secrets appear in `git status` | Stop and remove them from the index; `.secrets/` must remain untracked. |
 
-**Limits, honestly.** No GPUs, no accounting or fair-share (no slurmdbd; finished jobs are in the jobcomp log and
-visible for 10 minutes), no Open OnDemand, no Apptainer or EasyBuild, one user. Nodes are started, not created: the
-Slurm side is the same as a cloud cluster's, but a cloud resume script creates an instance where this one starts a
-stopped VM. HPC spec and plan: `docs/superpowers/specs/2026-10-12-hpc-slurm-design.md`,
-`docs/superpowers/plans/2026-10-12-hpc-slurm.md`.
+## Future improvements
 
-## Design choices
+- Add a remote state backend and encrypted secret manager for shared or persistent environments.
+- Add SBOM/provenance attestation for custom images.
+- Replace the disposable-VM SSH exception with a managed known-hosts workflow.
+- Add policy-as-code (for example, Conftest) as the platform grows.
 
-- **Local Terraform state.** The VMs exist only on this Mac, so a remote backend would have nothing to share.
-- **Kubernetes tasks run on cp-1**, using k3s's own kubeconfig, so the Mac needs Ansible but no Kubernetes Python stack.
-- **ley-khaa runs with the offline heuristic model and the subprocess sandbox.** No API key lives in the cluster, and
-  k3s has no Docker socket. ley-khaa's bundle manifest records `sandbox: subprocess`, so the output stays honest.
-- **Every version is pinned:** k3s, Helm, charts, collections, image tags.
-- **Host-key checking is off** because the VMs are rebuilt on every `make up`. That is fine for a throwaway local
-  lab and wrong for real servers.
-- **Nodes are 3 GB, not 2 GB.** 2 GB nodes ran out of memory during a Grafana rolling update.
+## Attribution and licence
 
-## Testing
-
-- **CI (every PR):** `terraform fmt/validate/test` (mocked providers), `yamllint`, `ansible-lint` (production
-  profile), `kubeconform`, and a k3d smoke test that deploys the real manifests and checks `/api/health`.
-- **`make test` (local):** the VM and Ansible layers, which GitHub's runners cannot host, end to end. On this Mac,
-  `make test` runs end to end in about 7 minutes: three fresh VMs, the full Ansible run, an idempotency re-run,
-  `verify`, the OOM demo, then teardown.
-
-Design spec: `docs/design.md`.
+This repository is a modified derivative of [ruttantai/homelab](https://github.com/ruttantai/homelab), licensed under MIT. The original copyright notice is retained in [LICENSE](LICENSE); upstream history is preserved. See [UPSTREAM_ATTRIBUTION.md](docs/UPSTREAM_ATTRIBUTION.md) for the change boundary and acknowledgement. Portfolio-specific documentation, configuration ergonomics, CI security checks, and repository hardening are maintained by Dishankaswal.

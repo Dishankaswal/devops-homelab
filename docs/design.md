@@ -236,7 +236,7 @@ release via GitHub Actions, and a reproducible OOMKilled-to-logs investigation.
 ## 12. HPC stack
 
 A second, independent stack added on `feature/hpc-slurm`: an elastic Slurm cluster beside the k3s lab. Design:
-`docs/superpowers/specs/2026-10-12-hpc-slurm-design.md`; plan: `docs/superpowers/plans/2026-10-12-hpc-slurm.md`.
+The Slurm implementation is retained as an optional, independently managed lab component. Its operational entry points are `make hpc-up`, `make hpc-verify`, and `make hpc-down`.
 
 What shipped: `terraform/hpc/` (own state; `hpc-head` + two computes; mocked `terraform test`), `ansible/site-hpc.yml`
 (hardening without the k3s rules, `/etc/hosts`, subnet firewall, munge, NFS `/shared` and read-only `/opt/spack`,

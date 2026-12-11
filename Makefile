@@ -5,6 +5,11 @@
 SHELL := /bin/bash
 .DEFAULT_GOAL := help
 
+# Optional developer-only overrides (for example TF_VAR_memory or SMOKE_PORT).
+# .env is ignored; never put credentials in it.
+-include .env
+export
+
 TF := terraform -chdir=terraform
 TF_HPC := terraform -chdir=terraform/hpc
 HPC_VMS := hpc-head hpc-node-1 hpc-node-2
@@ -15,7 +20,7 @@ export ANSIBLE_CONFIG := $(CURDIR)/ansible/ansible.cfg
 .PHONY: help prereqs keys lint infra down collections configure verify idempotency smoke urls oom-demo up status test power-api-test hpc-infra hpc-down hpc-configure hpc-verify hpc-idempotency power-api-token power-api-start power-api-stop hpc-hold hpc-release elastic-demo hpc-up hpc-monitoring hpc-monitoring-verify hpc-test
 
 help:
-	@echo "make up | down | test | oom-demo | status | lint | prereqs | hpc-up | hpc-down | hpc-test | elastic-demo | hpc-monitoring"
+	@echo "make up | down | test | oom-demo | status | lint | smoke | prereqs | hpc-up | hpc-down | hpc-test | elastic-demo | hpc-monitoring"
 
 prereqs:
 	@for t in multipass terraform ansible-playbook kubectl jq; do command -v $$t >/dev/null || { echo "missing: $$t (see README)"; exit 1; }; done; echo "prereqs ok"
